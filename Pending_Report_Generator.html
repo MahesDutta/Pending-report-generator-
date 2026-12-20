@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pending Report Generator</title>
+<style>
+:root{font-family:Arial,Helvetica,sans-serif;color:#172033;background:#f3f6fb}*{box-sizing:border-box}body{margin:0}.wrap{max-width:1180px;margin:28px auto;padding:0 16px}.hero{background:linear-gradient(120deg,#102b50,#176b87);color:white;padding:26px;border-radius:16px}.hero h1{margin:0 0 8px;font-size:27px}.hero p{margin:0;color:#d9eaf4}.panel{background:white;border:1px solid #e0e7ef;border-radius:14px;padding:20px;margin-top:18px;box-shadow:0 4px 16px #18324d0a}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}.upload{border:1.5px dashed #9aafc4;border-radius:12px;padding:16px}.upload label{display:block;font-weight:700;margin-bottom:10px}.upload input{width:100%}.hint{font-size:12px;color:#66758a;margin-top:8px;line-height:1.5}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}button{border:0;border-radius:9px;padding:12px 18px;font-weight:700;cursor:pointer;background:#176b87;color:white}button.secondary{background:#e8eef5;color:#18324d}button:disabled{opacity:.45;cursor:not-allowed}.status{margin-top:14px;padding:12px;border-radius:9px;background:#f0f5fa;color:#31465c;white-space:pre-wrap}.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:16px}.kpi{background:#f6f9fc;border:1px solid #e6edf4;border-radius:10px;padding:14px}.kpi small{display:block;color:#64748b}.kpi strong{display:block;font-size:23px;margin-top:5px}.tablewrap{overflow:auto;margin-top:14px}table{border-collapse:collapse;width:100%;font-size:13px}th,td{padding:9px 10px;border:1px solid #dce4ed;text-align:left;white-space:nowrap}th{background:#eaf1f7}.muted{color:#66758a;font-size:12px}.footer{font-size:12px;color:#6b7788;margin:18px 2px}@media(max-width:600px){.hero h1{font-size:22px}.panel{padding:14px}}
+</style>
+</head>
+<body><main class="wrap">
+<header class="hero"><h1>Pending Report Generator</h1><p>Upload the Delivery Order raw file and Gross Weight raw file to generate the pending reports.</p></header>
+<section class="panel">
+<h2>1. Upload source Excel files</h2>
+<div class="grid">
+<div class="upload"><label for="doFile">Raw DO Pending Format (.xlsx)</label><input id="doFile" type="file" accept=".xlsx,.xls"><div class="hint">Required: delivery number, party, vehicle, material, delivery quantity and DO date/time.</div></div>
+<div class="upload"><label for="grossFile">Raw Gross Weight Format (.xlsx)</label><input id="grossFile" type="file" accept=".xlsx,.xls"><div class="hint">Required: delivery order number, vehicle, material and gross/tare details.</div></div>
+</div>
+<div class="actions"><button id="generate">Generate Pending Reports</button><button id="downloadPending" class="secondary" disabled>Download Pending Output.xlsx</button><button id="downloadDia" class="secondary" disabled>Download Pending Dia Wise.xlsx</button></div>
+<div id="status" class="status">Select both files to begin. Your files are processed locally in this browser; they are not uploaded to a server.</div>
+<div id="kpis" class="kpis"></div>
+</section>
+<section class="panel"><h2>2. Pending report preview</h2><div class="muted">Pending = eligible DO line not found in Gross Weight data. TMT RING is excluded.</div><div id="preview" class="tablewrap"><p class="muted">Generate the report to see the preview.</p></div></section>
+<section class="panel"><h2>Matching rules</h2><ol><li>Delivery Order Number + normalized material are used as the primary match.</li><li>If a DO number is unavailable, vehicle number + normalized material are used as a fallback.</li><li>A matched DO line is treated as completed and removed from pending.</li><li>TMT RING / STIRRUPS RING lines are excluded from pending calculations.</li><li>All unmatched eligible DO lines remain pending; quantities are taken from Delivery Quantity.</li></ol><p class="muted">Important: verify the first generated report against your daily weighbridge records before operational use, especially where a delivery number has multiple material lines.</p></section>
+<div class="footer">Pending Report Generator · Offline browser processing · Excel export powered by SheetJS</div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script>
+(()=> {
+"use strict";
+const $=id=>document.getElementById(id);
+let pendingRows=[],diaRows=[],summary={};
+const norm=v=>String(v??"").trim().toUpperCase().replace(/\s+/g," ").replace(/[.]/g,"");
+const digits=v=>String(v??"").replace(/\D/g,"");
+const findCol=(headers,patterns)=>headers.findIndex(h=>patterns.some(p=>norm(h)===norm(p)||norm(h).includes(norm(p))));
+function dateValue(v){if(v instanceof Date)return v;if(typeof v==="number"){const d=XLSX.SSF.parse_date_code(v);return d?new Date(d.y,d.m-1,d.d,d.H,d.M,d.S):null}if(!v)return null;const d=new Date(v);return isNaN(d)?null:d}
+function excelDate(v){const d=dateValue(v);return d?d.toLocaleDateString("en-GB"):""}
+function excelTime(v){if(v instanceof Date)return v.toLocaleTimeString("en-GB");if(typeof v==="number"){const secs=Math.round(v*86400);return [Math.floor(secs/3600),Math.floor(secs%3600/60),secs%60].map(x=>String(x).padStart(2,"0")).join(":")}return String(v??"").trim()}
+async function readSheet(file){if(!file)throw Error("Please select both Excel files.");const buf=await file.arrayBuffer();const wb=XLSX.read(buf,{type:"array",cellDates:true});if(!wb.SheetNames.length)throw Error(file.name+" has no worksheet.");const ws=wb.Sheets[wb.SheetNames[0]];return XLSX.utils.sheet_to_json(ws,{header:1,defval:null,raw:true}).filter(r=>r.some(x=>x!==null&&x!==""))}
+function headerIndex(rows){const h=(rows[0]||[]).map(x=>String(x??""));return {h,idx:(...names)=>findCol(h,names)}}
+function get(row,i){return i>=0?row[i]:null}
+function materialKey(v){let s=norm(v);if(s.includes("RING"))return "RING";const m=s.match(/(?:TMT BAR)?\s*(6|8|10|12|16|20|25|32)\s*MM?/);return m?m[1]+" MM":s}
+function makeKey(doNo,vehicle,material){const mat=materialKey(material);return norm(doNo)+"|"+mat+"|"+digits(vehicle).slice(-4)}
+function generate(doData,grossData){
+ const d=headerIndex(doData),g=headerIndex(grossData);
+ const di={
+ party:d.idx("Sold to party name","Ship to party name"),vehicle:d.idx("Vehicle Number","Vehicle No"),material:d.idx("Material Description","Mat Desc"),delivery:d.idx("Delivery Number","Delivery Order No"),qty:d.idx("Delivery Quantity","Order Quantity"),date:d.idx("DO Creation Date","Check In Date","TR date"),time:d.idx("DO Creation Time","Check In Time","TR Time"),gatepass:d.idx("Gate Pass No.")
+ };
+ const gi={party:g.idx("SHIP TO PARTY NAME","PARTY NAME"),vehicle:g.idx("VEHICLE NO","Vehicle Number"),material:g.idx("MAT DESC","Material Description"),delivery:g.idx("DELIVERY ORDER NO","Delivery Number"),tareDate:g.idx("TARE DATE"),tareTime:g.idx("TARE TIME"),net:g.idx("NET WEIGHT")};
+ const missing=[];for(const [k,v] of Object.entries(di))if(v<0&&["party","vehicle","material","delivery","qty"].includes(k))missing.push("DO: "+k);
+ for(const [k,v] of Object.entries(gi))if(v<0&&["vehicle","material","delivery"].includes(k))missing.push("Gross: "+k);
+ if(missing.length)throw Error("Required columns not found: "+missing.join(", ")+". Check the uploaded formats.");
+ const grossKeys=new Set(),grossDoMat=new Set(),grossVehicleMat=new Set();
+ for(const r of grossData.slice(1)){
+  const del=norm(get(r,gi.delivery)),veh=get(r,gi.vehicle),mat=get(r,gi.material);
+  if(!del&&!veh)continue;
+  const mk=materialKey(mat);
+  if(del)grossDoMat.add(del+"|"+mk);
+  if(veh)grossVehicleMat.add(digits(veh).slice(-4)+"|"+mk);
+ }
+ const seen=new Set(),out=[];
+ for(const r of doData.slice(1)){
+  const party=get(r,di.party),vehicle=get(r,di.vehicle),material=get(r,di.material),delivery=get(r,di.delivery),qty=Number(get(r,di.qty));
+  if(!party&&!vehicle&&!delivery)continue;
+  const mat=materialKey(material);
+  if(mat==="RING"||!material)continue;
+  const del=norm(delivery),veh=digits(vehicle).slice(-4);
+  const completed=(del&&grossDoMat.has(del+"|"+mat))||(veh&&grossVehicleMat.has(veh+"|"+mat));
+  if(completed)continue;
+  const unique=[del,veh,mat,norm(party),String(get(r,di.qty))].join("|");
+  if(seen.has(unique))continue;seen.add(unique);
+  out.push({date:get(r,di.date),time:get(r,di.time),party:String(party??"").trim(),vehicle:String(vehicle??"").trim(),vehicleShort:veh,material:mat,qty:Number.isFinite(qty)?qty:0,delivery:String(delivery??"").trim(),gatepass:String(get(r,di.gatepass)??"").trim()});
+ }
+ out.sort((a,b)=>(dateValue(a.date)?.getTime()||0)-(dateValue(b.date)?.getTime()||0)||excelTime(a.time).localeCompare(excelTime(b.time)));
+ return {out,gi};
+}
+function buildDia(rows){
+ const map=new Map();for(const r of rows){const k=[excelDate(r.date),excelTime(r.time),norm(r.vehicle),norm(r.party)].join("|");if(!map.has(k))map.set(k,{date:r.date,time:r.time,vehicle:r.vehicle,party:r.party,dias:{},total:0});const x=map.get(k);x.dias[r.material]=(x.dias[r.material]||0)+r.qty;x.total+=r.qty}
+ return [...map.values()].sort((a,b)=>(dateValue(a.date)?.getTime()||0)-(dateValue(b.date)?.getTime()||0)||excelTime(a.time).localeCompare(excelTime(b.time)));
+}
+function sheetBook(rows,headers,title,merges){
+ const ws=XLSX.utils.aoa_to_sheet([[title],headers,...rows]);ws["!merges"]=merges||[];ws["!cols"]=headers.map((_,i)=>({wch:[12,13,14,24,34,12,12,12,12,12,12,12,12,12][i]||14}));ws["!autofilter"]={ref:XLSX.utils.encode_range({s:{r:1,c:0},e:{r:Math.max(1,rows.length+1),c:headers.length-1}})};return ws;
+}
+function exportPending(){
+ const rows=pendingRows.map(r=>[r.date?dateValue(r.date):"",excelTime(r.time),r.party,r.vehicleShort,r.qty,r.material,r.delivery,r.gatepass]);
+ const ws=sheetBook(rows,["DO DATE","DO TIME","PARTY NAME","VEHICLE NO","QTY.","MATERIAL","DELIVERY NO","GATE PASS NO"],"RML ULUBERIYA PENDING");
+ ws["!cols"]=[{wch:14},{wch:12},{wch:36},{wch:14},{wch:12},{wch:18},{wch:16},{wch:20}];
+ const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"PENDING");XLSX.writeFile(wb,"PENDING OUTPUT.xlsx");
+}
+function exportDia(){
+ const dias=["6 MM","8 MM","10 MM","12 MM","16 MM","20 MM","25 MM","32 MM"];
+ const groups=diaRows.map((r,i)=>[i+1,r.date?dateValue(r.date):"",excelTime(r.time),r.vehicle,r.party,...dias.map(d=>r.dias[d]||""),r.total]);
+ const totals=dias.map(d=>diaRows.reduce((s,r)=>s+(r.dias[d]||0),0));const all=diaRows.reduce((s,r)=>s+r.total,0);
+ const ws=sheetBook([...groups,["TOTAL","","","","",...totals,all]],["SL. NO","ISSUE DATE","ISSUE TIME","VEHICLE NO","PARTY NAME",...dias,"TOTAL"],"PENDING DETAILS (RML-BOF)");
+ ws["!cols"]=[{wch:8},{wch:14},{wch:13},{wch:18},{wch:36},...dias.map(()=>({wch:12})),{wch:13}];
+ const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"PENDING");XLSX.writeFile(wb,"PENDING DIA WISE FORMAT.xlsx");
+}
+function render(){
+ const total=pendingRows.reduce((s,r)=>s+r.qty,0),vehicles=new Set(pendingRows.map(r=>r.vehicleShort)).size;
+ $("kpis").innerHTML=[["Pending DO lines",pendingRows.length],["Pending vehicles",vehicles],["Pending quantity",total.toFixed(3)+" MT"],["Excluded TMT RING","Yes"]].map(([a,b])=>`<div class="kpi"><small>${a}</small><strong>${b}</strong></div>`).join("");
+ const preview=pendingRows.slice(0,100);$("preview").innerHTML=preview.length?`<table><thead><tr><th>DO Date</th><th>Time</th><th>Party</th><th>Vehicle</th><th>Material</th><th>Qty (MT)</th><th>Delivery No.</th></tr></thead><tbody>${preview.map(r=>`<tr><td>${excelDate(r.date)}</td><td>${excelTime(r.time)}</td><td>${esc(r.party)}</td><td>${esc(r.vehicle)}</td><td>${esc(r.material)}</td><td>${r.qty.toFixed(3)}</td><td>${esc(r.delivery)}</td></tr>`).join("")}</tbody></table>${pendingRows.length>100?`<p class="muted">Showing first 100 of ${pendingRows.length} lines. Download Excel for all records.</p>`:""}`:"<p>No pending lines found for the selected files.</p>";
+ $("downloadPending").disabled=false;$("downloadDia").disabled=false;
+}
+function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+$("generate").addEventListener("click",async()=>{
+ $("generate").disabled=true;$("status").textContent="Reading and matching Excel files...";
+ try{const [doRows,grossRows]=await Promise.all([readSheet($("doFile").files[0]),readSheet($("grossFile").files[0])]);const result=generate(doRows,grossRows);pendingRows=result.out;diaRows=buildDia(pendingRows);render();const qty=pendingRows.reduce((s,r)=>s+r.qty,0);$("status").textContent=`Completed successfully.\nDO source rows: ${doRows.length-1}\nGross-weight rows: ${grossRows.length-1}\nPending DO lines: ${pendingRows.length}\nPending quantity: ${qty.toFixed(3)} MT\nExcluded TMT RING rows from pending: Yes\nMatching: delivery number + material; fallback vehicle + material.`;}
+ catch(e){pendingRows=[];diaRows=[];$("downloadPending").disabled=true;$("downloadDia").disabled=true;$("status").textContent="Could not generate report: "+(e?.message||String(e));$("kpis").innerHTML="";$("preview").innerHTML="";}
+ finally{$("generate").disabled=false}
+});
+$("downloadPending").addEventListener("click",()=>{try{exportPending()}catch(e){$("status").textContent="Excel export failed: "+e.message}});
+$("downloadDia").addEventListener("click",()=>{try{exportDia()}catch(e){$("status").textContent="Excel export failed: "+e.message}});
+})();
+</script></body></html>
